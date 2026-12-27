@@ -150,8 +150,8 @@ where
     pub fn create(self: Arc<Self>) -> impl Fn() {
         let worker = move || {
             self.worker();
-            self.set_active(false);
             self.set_termination(false);
+            self.set_active(false);
         };
         worker
     }

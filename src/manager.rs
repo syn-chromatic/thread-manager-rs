@@ -20,6 +20,7 @@ type FnType<T> = Box<dyn Fn() -> T + Send + 'static>;
 ///
 /// # Fields
 /// - `wpc`: The number of Workers-Per-Channel.
+/// - `shared`: Whether all workers share one channel, whatever the size.
 /// - `dispatch`: An instance of `DispatchCycle` to manage job distribution.
 /// - `workers`: A vector of `ThreadWorker` instances representing the worker threads.
 /// - `channels`: A vector of job channels for dispatching jobs to workers.
@@ -31,6 +32,7 @@ where
     T: Send + 'static,
 {
     wpc: usize,
+    shared: bool,
     dispatch: DispatchCycle,
     workers: Vec<ThreadWorker<F, T>>,
     channels: Vec<Arc<JobChannel<F>>>,
@@ -43,29 +45,18 @@ where
     F: Fn() -> T + Send + 'static,
     T: Send + 'static,
 {
-    /// Creates a new instance of `ThreadManagerCore` with a specified number of worker threads.
+    /// Creates a new instance of `ThreadManagerCore` where all worker threads share one channel.
+    /// Similar to calling new_asymmetric(n, n).
+    /// But, unlike `new_asymmetric`, it can be resized to any size.
     ///
     /// # Arguments
     /// - `size`: The number of worker threads to create.
     ///
     /// # Returns
-    /// A new instance of `ThreadManagerCore`.
+    /// A new instance of `ThreadManagerCore` with a shared channel.
     pub fn new(size: usize) -> Self {
-        let dispatch: DispatchCycle = DispatchCycle::new(size);
-        let workers: Vec<ThreadWorker<F, T>> = Vec::with_capacity(size);
-        let channels: Vec<Arc<JobChannel<F>>> = Vec::with_capacity(size);
-        let result_channel: Arc<ResultChannel<Option<T>>> = Arc::new(ResultChannel::new());
-        let manager_status: Arc<ManagerStatus> = Arc::new(ManagerStatus::new());
-
-        let mut manager: ThreadManagerCore<F, T> = Self {
-            wpc: 1,
-            dispatch,
-            workers,
-            channels,
-            result_channel,
-            manager_status,
-        };
-        manager.create_workers(size);
+        let mut manager: ThreadManagerCore<F, T> = Self::new_asymmetric(size, size);
+        manager.shared = true;
         manager
     }
 
@@ -88,6 +79,7 @@ where
 
         let mut manager: ThreadManagerCore<F, T> = Self {
             wpc,
+            shared: false,
             dispatch,
             workers,
             channels,
@@ -113,6 +105,9 @@ where
     /// # Arguments
     /// - `size`: The new size of the worker pool.
     pub fn resize(&mut self, size: usize) {
+        if self.shared {
+            return self.resize_shared(size);
+        }
         assert_wpc(size, self.wpc);
         let dispatch_size: usize = self.dispatch.fetch_size();
 
@@ -132,7 +127,16 @@ where
 
     /// Stops the extra threads left over after shrinking, if they have no jobs left.
     /// Threads that still have jobs are skipped, so this never waits for a job.
+    ///
+    /// `resize` already calls this, but threads that were still busy get skipped and
+    /// stay asleep after finishing their jobs. Call this once they are done to stop them too.
+    ///
+    /// Only needed with `new_asymmetric`. With `new`, extra threads stop by themselves.
     pub fn release_idle(&self) {
+        // With a shared channel, extra workers stop by themselves.
+        if self.shared {
+            return;
+        }
         let size: usize = self.dispatch.fetch_size();
 
         for workers in self.workers[size..].chunks(self.wpc) {
@@ -157,6 +161,29 @@ where
     F: Fn() -> T + Send + 'static,
     T: Send + 'static,
 {
+    fn resize_shared(&mut self, size: usize) {
+        assert!(size > 0, "Size must be greater than 0");
+        let current: usize = self.dispatch.fetch_size();
+        let created: usize = self.workers.len();
+        self.dispatch.set_size(size);
+
+        if size < current {
+            self.start_workers(0, size);
+            self.set_termination_workers(size, current);
+            return;
+        }
+
+        for worker in self.workers[current..size.min(created)].iter() {
+            worker.set_termination(false);
+            worker.start();
+        }
+        if size > created {
+            // Keeps every worker on the first channel.
+            self.wpc = size;
+            self.create_workers(size - created);
+        }
+    }
+
     fn get_channel(&self, id: usize) -> Arc<JobChannel<F>> {
         let channel_id: usize = id / self.wpc;
         self.channels[channel_id].clone()
@@ -391,13 +418,15 @@ impl<T> ThreadManager<T>
 where
     T: Send + 'static,
 {
-    /// Creates a new instance of `ThreadManager` with a specified number of worker threads.
+    /// Creates a new instance of `ThreadManagerCore` where all worker threads share one channel.
+    /// Similar to calling new_asymmetric(n, n).
+    /// But, unlike `new_asymmetric`, it can be resized to any size.
     ///
     /// # Arguments
     /// - `size`: The number of worker threads to create.
     ///
     /// # Returns
-    /// A new instance of `ThreadManager`.
+    /// A new instance of `ThreadManager` with a shared channel.
     pub fn new(size: usize) -> Self {
         let manager: ThreadManagerCore<FnType<T>, T> = ThreadManagerCore::new(size);
         Self { manager }
