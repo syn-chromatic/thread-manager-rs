@@ -6,7 +6,7 @@ It is designed to abstract away the complexities of thread management and provid
 
 #### Add to `Cargo.toml`
 ```
-thread-manager = "1.0"
+thread-manager = "1"
 ```
 
 
@@ -106,7 +106,7 @@ fn main() {
 
     // The job distribution of execution across worker threads
     // Example distribution of 4 worker threads:
-    // [4, 3, 3, 3] => each value is the amount of jobs executed for each worker
+    // [5, 2, 4, 2] => each value is the amount of jobs executed for each worker
     let job_distribution: Vec<usize> = thread_manager.job_distribution();
 
     // The total amount of jobs received across worker threads
