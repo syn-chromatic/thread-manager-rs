@@ -11,7 +11,6 @@ use crate::channel::JobChannel;
 use crate::channel::MessageKind;
 use crate::channel::ResultChannel;
 
-use crate::status::ManagerStatus;
 use crate::status::WorkerStatus;
 
 use crate::order::LOAD_ORDER;
@@ -34,11 +33,9 @@ where
         id: usize,
         job_channel: Arc<JobChannel<F>>,
         result_channel: Arc<ResultChannel<Option<T>>>,
-        manager_status: Arc<ManagerStatus>,
     ) -> Self {
         let thread: Cell<Option<thread::JoinHandle<()>>> = Cell::new(None);
-        let worker: Arc<Worker<F, T>> =
-            Worker::new(id, job_channel, result_channel, manager_status);
+        let worker: Arc<Worker<F, T>> = Worker::new(id, job_channel, result_channel);
 
         Self { thread, worker }
     }
@@ -62,16 +59,8 @@ where
     F: Fn() -> T + Send + 'static,
     T: Send + 'static,
 {
-    pub fn id(&self) -> usize {
-        self.worker.id()
-    }
-
     pub fn status(&self) -> &WorkerStatus {
         self.worker.status()
-    }
-
-    pub fn job_channel(&self) -> &Arc<JobChannel<F>> {
-        self.worker.job_channel()
     }
 
     pub fn join(&self) {
@@ -109,7 +98,6 @@ where
     termination: AtomicBool,
     job_channel: Arc<JobChannel<F>>,
     result_channel: Arc<ResultChannel<Option<T>>>,
-    manager_status: Arc<ManagerStatus>,
     worker_status: WorkerStatus,
 }
 
@@ -122,7 +110,6 @@ where
         id: usize,
         job_channel: Arc<JobChannel<F>>,
         result_channel: Arc<ResultChannel<Option<T>>>,
-        manager_status: Arc<ManagerStatus>,
     ) -> Arc<Worker<F, T>> {
         let termination: AtomicBool = AtomicBool::new(false);
         let worker_status: WorkerStatus = WorkerStatus::new();
@@ -132,7 +119,6 @@ where
             termination,
             job_channel,
             result_channel,
-            manager_status,
             worker_status,
         })
     }
@@ -144,7 +130,7 @@ where
     pub fn send_job(self: &Arc<Self>, job: F) {
         self.job_channel
             .send(job)
-            .expect(&format!("Failed to send job to Worker [{}]", self.id()));
+            .unwrap_or_else(|_| panic!("Failed to send job to Worker [{}]", self.id()));
     }
 
     pub fn create(self: Arc<Self>) -> impl Fn() {
@@ -160,23 +146,8 @@ where
         &self.worker_status
     }
 
-    pub fn job_channel<'a>(self: &'a Arc<Self>) -> &'a Arc<JobChannel<F>> {
-        &self.job_channel
-    }
-
     pub fn set_active(self: &Arc<Self>, state: bool) {
         self.worker_status.set_active(state);
-        self.manager_status.set_active(state);
-    }
-
-    pub fn set_waiting(self: &Arc<Self>, state: bool) {
-        self.worker_status.set_waiting(state);
-        self.manager_status.set_waiting(state);
-    }
-
-    pub fn set_busy(self: &Arc<Self>, state: bool) {
-        self.worker_status.set_busy(state);
-        self.manager_status.set_busy(state);
     }
 
     pub fn set_termination(self: &Arc<Self>, state: bool) {
@@ -186,7 +157,7 @@ where
     pub fn send_release(self: &Arc<Self>) {
         self.job_channel
             .send_release()
-            .expect(&format!("Failed to release Worker [{}]", self.id()));
+            .unwrap_or_else(|_| panic!("Failed to release Worker [{}]", self.id()));
     }
 }
 
@@ -197,7 +168,7 @@ where
 {
     fn worker(self: &Arc<Self>) {
         while !self.termination.load(LOAD_ORDER) {
-            let recv: Result<MessageKind<F>, RecvError> = self.wait_for_recv();
+            let recv: Result<MessageKind<F>, RecvError> = self.job_channel.recv();
 
             if let Ok(message) = recv {
                 match message {
@@ -208,25 +179,16 @@ where
         }
     }
 
-    fn wait_for_recv(self: &Arc<Self>) -> Result<MessageKind<F>, RecvError> {
-        self.set_waiting(true);
-        let recv: Result<MessageKind<F>, RecvError> = self.job_channel.recv();
-        self.set_waiting(false);
-        recv
-    }
-
     fn job_recv(self: &Arc<Self>, job: F) {
         self.worker_status.add_received();
-        self.set_busy(true);
 
+        // `None` if the job panicked.
         let result: Option<T> = catch_unwind(AssertUnwindSafe(job)).ok();
-        self.result_channel.status().set_sent(true);
-        self.job_channel.status().set_concluded(true);
 
+        // Before sending, so whoever takes the result already sees the job as concluded.
+        self.worker_status.add_concluded();
         self.result_channel
             .send(result)
             .expect("Failed to send result");
-
-        self.set_busy(false);
     }
 }

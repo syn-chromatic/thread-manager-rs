@@ -1,21 +1,18 @@
-use std::sync::atomic::AtomicUsize;
-
-use crate::order::LOAD_ORDER;
-use crate::order::STORE_ORDER;
+use std::cell::Cell;
 
 pub struct DispatchCycle {
-    id: AtomicUsize,
+    id: Cell<usize>,
     size: usize,
 }
 
 impl DispatchCycle {
     pub fn new(size: usize) -> Self {
-        let id: AtomicUsize = AtomicUsize::new(0);
+        let id: Cell<usize> = Cell::new(0);
         Self { id, size }
     }
 
     pub fn set_id(&self, id: usize) {
-        self.id.store(id, STORE_ORDER);
+        self.id.set(id);
     }
 
     pub fn set_size(&mut self, size: usize) {
@@ -27,7 +24,7 @@ impl DispatchCycle {
     }
 
     pub fn fetch_id(&self) -> usize {
-        self.id.load(LOAD_ORDER)
+        self.id.get()
     }
 
     pub fn fetch_size(&self) -> usize {

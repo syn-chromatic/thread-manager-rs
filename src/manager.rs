@@ -1,3 +1,4 @@
+use std::slice::Iter;
 use std::sync::Arc;
 
 use crate::assert::assert_wpc;
@@ -6,7 +7,6 @@ use crate::channel::ResultChannel;
 use crate::dispatch::DispatchCycle;
 use crate::iterator::ResultIter;
 use crate::iterator::YieldResultIter;
-use crate::status::ManagerStatus;
 use crate::worker::ThreadWorker;
 
 type FnType<T> = Box<dyn Fn() -> T + Send + 'static>;
@@ -25,7 +25,6 @@ type FnType<T> = Box<dyn Fn() -> T + Send + 'static>;
 /// - `workers`: A vector of `ThreadWorker` instances representing the worker threads.
 /// - `channels`: A vector of job channels for dispatching jobs to workers.
 /// - `result_channel`: A channel for collecting the results of the jobs.
-/// - `manager_status`: An instance of `ManagerStatus` to track the status of the manager.
 pub struct ThreadManagerCore<F, T>
 where
     F: Fn() -> T + Send + 'static,
@@ -37,7 +36,6 @@ where
     workers: Vec<ThreadWorker<F, T>>,
     channels: Vec<Arc<JobChannel<F>>>,
     result_channel: Arc<ResultChannel<Option<T>>>,
-    manager_status: Arc<ManagerStatus>,
 }
 
 impl<F, T> ThreadManagerCore<F, T>
@@ -75,7 +73,6 @@ where
         let workers: Vec<ThreadWorker<F, T>> = Vec::with_capacity(size);
         let channels: Vec<Arc<JobChannel<F>>> = Vec::with_capacity(size);
         let result_channel: Arc<ResultChannel<Option<T>>> = Arc::new(ResultChannel::new());
-        let manager_status: Arc<ManagerStatus> = Arc::new(ManagerStatus::new());
 
         let mut manager: ThreadManagerCore<F, T> = Self {
             wpc,
@@ -84,7 +81,6 @@ where
             workers,
             channels,
             result_channel,
-            manager_status,
         };
         manager.create_workers(size);
         manager
@@ -139,8 +135,11 @@ where
         }
         let size: usize = self.dispatch.fetch_size();
 
-        for workers in self.workers[size..].chunks(self.wpc) {
-            if !workers[0].job_channel().is_finished() {
+        let channels: Iter<'_, Arc<JobChannel<F>>> = self.channels[size / self.wpc..].iter();
+
+        for (workers, channel) in self.workers[size..].chunks(self.wpc).zip(channels) {
+            let concluded: usize = workers.iter().map(|w| w.status().concluded()).sum();
+            if concluded != channel.sent() {
                 continue;
             }
 
@@ -205,9 +204,7 @@ where
             let id: usize = idx + worker_size;
             let job_channel: Arc<JobChannel<F>> = self.get_channel(id);
             let result_channel: Arc<ResultChannel<Option<T>>> = self.result_channel.clone();
-            let manager_status: Arc<ManagerStatus> = self.manager_status.clone();
-            let worker: ThreadWorker<F, T> =
-                ThreadWorker::new(id, job_channel, result_channel, manager_status);
+            let worker: ThreadWorker<F, T> = ThreadWorker::new(id, job_channel, result_channel);
 
             worker.start();
             self.workers.push(worker);
@@ -258,12 +255,7 @@ where
     /// # Returns
     /// `true` if all jobs are finished, `false` otherwise.
     pub fn has_finished(&self) -> bool {
-        for job_channel in self.channels.iter() {
-            if !job_channel.is_finished() {
-                return false;
-            }
-        }
-        true
+        self.concluded_jobs() == self.sent_jobs()
     }
 
     /// Retrieves an iterator over the results of completed jobs.
@@ -271,7 +263,7 @@ where
     /// # Returns
     /// An iterator (`ResultIter`) over the results of the jobs that have been completed.
     pub fn results<'a>(&'a self) -> ResultIter<'a, T> {
-        ResultIter::new(&self.result_channel)
+        ResultIter::new(&self.result_channel, self.concluded_jobs())
     }
 
     /// Retrieves an iterator that yields results as they become available.
@@ -280,7 +272,7 @@ where
     /// An iterator (`YieldResultIter`) that yields results from worker threads.
     /// This method blocks for each result until the job queue is complete.
     pub fn yield_results<'a>(&'a self) -> YieldResultIter<'a, F, T> {
-        YieldResultIter::new(&self.workers, &self.result_channel)
+        YieldResultIter::new(&self.workers, &self.channels, &self.result_channel)
     }
 
     /// Returns the number of active worker threads (both busy and waiting).
@@ -288,7 +280,10 @@ where
     /// # Returns
     /// The total number of active worker threads.
     pub fn active_threads(&self) -> usize {
-        self.manager_status.active_threads()
+        self.workers
+            .iter()
+            .filter(|w| w.status().is_active())
+            .count()
     }
 
     /// Returns the number of worker threads that are currently busy executing a job.
@@ -296,7 +291,7 @@ where
     /// # Returns
     /// The number of busy worker threads.
     pub fn busy_threads(&self) -> usize {
-        self.manager_status.busy_threads()
+        self.workers.iter().filter(|w| w.status().is_busy()).count()
     }
 
     /// Returns the number of worker threads that are currently waiting for a job.
@@ -304,7 +299,10 @@ where
     /// # Returns
     /// The number of waiting worker threads.
     pub fn waiting_threads(&self) -> usize {
-        self.manager_status.waiting_threads()
+        self.workers
+            .iter()
+            .filter(|w| w.status().is_waiting())
+            .count()
     }
 
     /// Returns the number of jobs currently in the queue waiting to be executed.
@@ -312,11 +310,7 @@ where
     /// # Returns
     /// The size of the job queue.
     pub fn job_queue(&self) -> usize {
-        let mut queue: usize = 0;
-        for job_channel in self.channels.iter() {
-            queue += job_channel.status().pending();
-        }
-        queue
+        self.sent_jobs() - self.received_jobs()
     }
 
     /// Returns the total number of jobs that have been sent to worker threads.
@@ -326,7 +320,7 @@ where
     pub fn sent_jobs(&self) -> usize {
         let mut sent: usize = 0;
         for job_channel in self.channels.iter() {
-            sent += job_channel.status().sent();
+            sent += job_channel.sent();
         }
         sent
     }
@@ -337,8 +331,8 @@ where
     /// The number of received jobs.
     pub fn received_jobs(&self) -> usize {
         let mut received: usize = 0;
-        for job_channel in self.channels.iter() {
-            received += job_channel.status().received();
+        for worker in self.workers.iter() {
+            received += worker.status().received();
         }
         received
     }
@@ -349,8 +343,8 @@ where
     /// The number of concluded jobs.
     pub fn concluded_jobs(&self) -> usize {
         let mut concluded: usize = 0;
-        for job_channel in self.channels.iter() {
-            concluded += job_channel.status().concluded();
+        for worker in self.workers.iter() {
+            concluded += worker.status().concluded();
         }
         concluded
     }

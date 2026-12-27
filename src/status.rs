@@ -1,105 +1,61 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
-use crate::order::FETCH_ORDER;
+use crossbeam_utils::CachePadded;
+
 use crate::order::LOAD_ORDER;
 use crate::order::STORE_ORDER;
 
-pub enum Operation {
-    Add,
-    Sub,
+/// A counter that only one thread writes to, while any thread can read it.
+/// Having a single writer means it needs no atomic read-modify-write.
+pub struct Counter {
+    value: AtomicUsize,
 }
 
-impl Into<Operation> for bool {
-    fn into(self) -> Operation {
-        match self {
-            true => Operation::Add,
-            false => Operation::Sub,
-        }
-    }
-}
-
-pub struct ManagerStatus {
-    active_threads: AtomicUsize,
-    waiting_threads: AtomicUsize,
-    busy_threads: AtomicUsize,
-}
-
-impl ManagerStatus {
+impl Counter {
     pub fn new() -> Self {
-        let active_threads: AtomicUsize = AtomicUsize::new(0);
-        let waiting_threads: AtomicUsize = AtomicUsize::new(0);
-        let busy_threads: AtomicUsize = AtomicUsize::new(0);
-        Self {
-            active_threads,
-            waiting_threads,
-            busy_threads,
-        }
+        let value: AtomicUsize = AtomicUsize::new(0);
+        Self { value }
     }
 
-    pub fn active_threads(&self) -> usize {
-        self.active_threads.load(LOAD_ORDER)
+    pub fn get(&self) -> usize {
+        self.value.load(LOAD_ORDER)
     }
 
-    pub fn waiting_threads(&self) -> usize {
-        self.waiting_threads.load(LOAD_ORDER)
+    /// Must only be called by the thread that owns the counter.
+    pub fn add(&self, count: usize) {
+        let value: usize = self.value.load(Ordering::Relaxed);
+        self.value.store(value + count, STORE_ORDER);
     }
 
-    pub fn busy_threads(&self) -> usize {
-        self.busy_threads.load(LOAD_ORDER)
+    /// Must only be called by the thread that owns the counter.
+    pub fn sub(&self, count: usize) {
+        let value: usize = self.value.load(Ordering::Relaxed);
+        self.value.store(value - count, STORE_ORDER);
     }
+}
 
-    pub fn set_active<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.active_threads.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.active_threads.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_waiting<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.waiting_threads.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.waiting_threads.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_busy<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.busy_threads.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.busy_threads.fetch_sub(1, FETCH_ORDER),
-        };
-    }
+struct JobCounters {
+    received: Counter,
+    concluded: Counter,
 }
 
 pub struct WorkerStatus {
     active: AtomicBool,
-    waiting: AtomicBool,
-    busy: AtomicBool,
-    received: AtomicUsize,
+    // Written by the worker on every job, so it gets its own cache line.
+    jobs: CachePadded<JobCounters>,
 }
 
 impl WorkerStatus {
     pub fn new() -> Self {
         let active: AtomicBool = AtomicBool::new(false);
-        let waiting: AtomicBool = AtomicBool::new(false);
-        let busy: AtomicBool = AtomicBool::new(false);
-        let received: AtomicUsize = AtomicUsize::new(0);
+        let jobs: CachePadded<JobCounters> = CachePadded::new(JobCounters {
+            received: Counter::new(),
+            concluded: Counter::new(),
+        });
 
-        Self {
-            active,
-            waiting,
-            busy,
-            received,
-        }
+        Self { active, jobs }
     }
 
     pub fn is_active(&self) -> bool {
@@ -107,139 +63,32 @@ impl WorkerStatus {
     }
 
     pub fn is_waiting(&self) -> bool {
-        self.waiting.load(LOAD_ORDER)
+        self.is_active() && !self.is_busy()
     }
 
+    /// A worker is busy while it has received a job that it hasn't concluded.
     pub fn is_busy(&self) -> bool {
-        self.busy.load(LOAD_ORDER)
+        let concluded: usize = self.concluded();
+        self.received() != concluded
     }
 
     pub fn received(&self) -> usize {
-        self.received.load(LOAD_ORDER)
+        self.jobs.received.get()
+    }
+
+    pub fn concluded(&self) -> usize {
+        self.jobs.concluded.get()
     }
 
     pub fn set_active(&self, state: bool) {
         self.active.store(state, STORE_ORDER);
     }
 
-    pub fn set_waiting(&self, state: bool) {
-        self.waiting.store(state, STORE_ORDER);
-    }
-
-    pub fn set_busy(&self, state: bool) {
-        self.busy.store(state, STORE_ORDER);
-    }
-
     pub fn add_received(&self) {
-        self.received.fetch_add(1, STORE_ORDER);
-    }
-}
-
-pub struct ChannelStatus {
-    sent: AtomicUsize,
-    sending: AtomicUsize,
-    received: AtomicUsize,
-    receiving: AtomicUsize,
-    concluded: AtomicUsize,
-}
-
-impl ChannelStatus {
-    pub fn new() -> Self {
-        let sent: AtomicUsize = AtomicUsize::new(0);
-        let sending: AtomicUsize = AtomicUsize::new(0);
-        let received: AtomicUsize = AtomicUsize::new(0);
-        let receiving: AtomicUsize = AtomicUsize::new(0);
-        let concluded: AtomicUsize = AtomicUsize::new(0);
-
-        Self {
-            sent,
-            sending,
-            received,
-            receiving,
-            concluded,
-        }
+        self.jobs.received.add(1);
     }
 
-    pub fn available(&self) -> usize {
-        let sent_count: usize = self.sent();
-        let received_count: usize = self.received();
-        sent_count - received_count
-    }
-
-    pub fn pending(&self) -> usize {
-        let sent_count: usize = self.sent();
-        let sending_count: usize = self.sending();
-        let received_count: usize = self.received();
-        (sent_count + sending_count) - received_count
-    }
-
-    pub fn sent(&self) -> usize {
-        self.sent.load(LOAD_ORDER)
-    }
-
-    pub fn sending(&self) -> usize {
-        self.sending.load(LOAD_ORDER)
-    }
-
-    pub fn received(&self) -> usize {
-        self.received.load(LOAD_ORDER)
-    }
-
-    pub fn receiving(&self) -> usize {
-        self.receiving.load(LOAD_ORDER)
-    }
-
-    pub fn concluded(&self) -> usize {
-        self.concluded.load(LOAD_ORDER)
-    }
-
-    pub fn set_sent<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.sent.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.sent.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_sending<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.sending.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.sending.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_received<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.received.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.received.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_receiving<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.receiving.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.receiving.fetch_sub(1, FETCH_ORDER),
-        };
-    }
-
-    pub fn set_concluded<P>(&self, op: P)
-    where
-        P: Into<Operation>,
-    {
-        match op.into() {
-            Operation::Add => self.concluded.fetch_add(1, FETCH_ORDER),
-            Operation::Sub => self.concluded.fetch_sub(1, FETCH_ORDER),
-        };
+    pub fn add_concluded(&self) {
+        self.jobs.concluded.add(1);
     }
 }

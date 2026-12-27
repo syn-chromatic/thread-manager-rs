@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crossbeam_channel::RecvError;
 
+use crate::channel::JobChannel;
 use crate::channel::ResultChannel;
 use crate::worker::ThreadWorker;
 
@@ -10,19 +11,23 @@ where
     T: Send + 'static,
 {
     result_channel: &'a Arc<ResultChannel<Option<T>>>,
+    concluded: usize,
 }
 
 impl<'a, T> ResultIter<'a, T>
 where
     T: Send + 'static,
 {
-    pub fn new(result_channel: &'a Arc<ResultChannel<Option<T>>>) -> Self {
-        Self { result_channel }
+    pub fn new(result_channel: &'a Arc<ResultChannel<Option<T>>>, concluded: usize) -> Self {
+        Self {
+            result_channel,
+            concluded,
+        }
     }
 
-    /// Checks if results are available.
+    // Checks if results are available.
     pub fn has_results(&self) -> bool {
-        !self.result_channel.is_finished()
+        self.result_channel.delivered() < self.concluded || !self.result_channel.is_empty()
     }
 }
 
@@ -35,11 +40,11 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         while self.has_results() {
             let result: Result<Option<T>, RecvError> = self.result_channel.recv();
-            self.result_channel.status().set_concluded(true);
             if let Ok(Some(result)) = result {
                 return Some(result);
             }
         }
+
         None
     }
 }
@@ -50,6 +55,7 @@ where
     T: Send + 'static,
 {
     workers: &'a Vec<ThreadWorker<F, T>>,
+    channels: &'a Vec<Arc<JobChannel<F>>>,
     result_channel: &'a Arc<ResultChannel<Option<T>>>,
 }
 
@@ -60,27 +66,46 @@ where
 {
     pub fn new(
         workers: &'a Vec<ThreadWorker<F, T>>,
+        channels: &'a Vec<Arc<JobChannel<F>>>,
         result_channel: &'a Arc<ResultChannel<Option<T>>>,
     ) -> Self {
         Self {
             workers,
+            channels,
             result_channel,
         }
     }
 
     /// Checks if jobs are pending in the queue.
     pub fn has_jobs(&self) -> bool {
-        for worker in self.workers.iter() {
-            if !worker.job_channel().is_finished() {
-                return true;
-            }
-        }
-        false
+        self.concluded_jobs() != self.sent_jobs()
     }
 
     /// Checks if results are available.
     pub fn has_results(&self) -> bool {
-        !self.result_channel.is_finished()
+        self.result_channel.delivered() < self.concluded_jobs()
+    }
+}
+
+impl<'a, F, T> YieldResultIter<'a, F, T>
+where
+    F: Fn() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    fn concluded_jobs(&self) -> usize {
+        let mut concluded: usize = 0;
+        for worker in self.workers.iter() {
+            concluded += worker.status().concluded();
+        }
+        concluded
+    }
+
+    fn sent_jobs(&self) -> usize {
+        let mut sent: usize = 0;
+        for channel in self.channels.iter() {
+            sent += channel.sent();
+        }
+        sent
     }
 }
 
@@ -92,10 +117,8 @@ where
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.has_jobs() || self.has_results() {
-            let result: Result<Option<T>, RecvError> = self.result_channel.recv();
-            self.result_channel.status().set_concluded(true);
-            if let Ok(Some(result)) = result {
+        while self.result_channel.delivered() < self.sent_jobs() {
+            if let Ok(Some(result)) = self.result_channel.recv() {
                 return Some(result);
             }
         }
