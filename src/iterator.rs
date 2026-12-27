@@ -9,14 +9,14 @@ pub struct ResultIter<'a, T>
 where
     T: Send + 'static,
 {
-    result_channel: &'a Arc<ResultChannel<T>>,
+    result_channel: &'a Arc<ResultChannel<Option<T>>>,
 }
 
 impl<'a, T> ResultIter<'a, T>
 where
     T: Send + 'static,
 {
-    pub fn new(result_channel: &'a Arc<ResultChannel<T>>) -> Self {
+    pub fn new(result_channel: &'a Arc<ResultChannel<Option<T>>>) -> Self {
         Self { result_channel }
     }
 
@@ -33,10 +33,10 @@ where
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.has_results() {
-            let result: Result<T, RecvError> = self.result_channel.recv();
+        while self.has_results() {
+            let result: Result<Option<T>, RecvError> = self.result_channel.recv();
             self.result_channel.status().set_concluded(true);
-            if let Ok(result) = result {
+            if let Ok(Some(result)) = result {
                 return Some(result);
             }
         }
@@ -50,7 +50,7 @@ where
     T: Send + 'static,
 {
     workers: &'a Vec<ThreadWorker<F, T>>,
-    result_channel: &'a Arc<ResultChannel<T>>,
+    result_channel: &'a Arc<ResultChannel<Option<T>>>,
 }
 
 impl<'a, F, T> YieldResultIter<'a, F, T>
@@ -60,7 +60,7 @@ where
 {
     pub fn new(
         workers: &'a Vec<ThreadWorker<F, T>>,
-        result_channel: &'a Arc<ResultChannel<T>>,
+        result_channel: &'a Arc<ResultChannel<Option<T>>>,
     ) -> Self {
         Self {
             workers,
@@ -92,10 +92,10 @@ where
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.has_jobs() || self.has_results() {
-            let result: Result<T, RecvError> = self.result_channel.recv();
+        while self.has_jobs() || self.has_results() {
+            let result: Result<Option<T>, RecvError> = self.result_channel.recv();
             self.result_channel.status().set_concluded(true);
-            if let Ok(result) = result {
+            if let Ok(Some(result)) = result {
                 return Some(result);
             }
         }

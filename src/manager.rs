@@ -34,7 +34,7 @@ where
     dispatch: DispatchCycle,
     workers: Vec<ThreadWorker<F, T>>,
     channels: Vec<Arc<JobChannel<F>>>,
-    result_channel: Arc<ResultChannel<T>>,
+    result_channel: Arc<ResultChannel<Option<T>>>,
     manager_status: Arc<ManagerStatus>,
 }
 
@@ -54,7 +54,7 @@ where
         let dispatch: DispatchCycle = DispatchCycle::new(size);
         let workers: Vec<ThreadWorker<F, T>> = Vec::with_capacity(size);
         let channels: Vec<Arc<JobChannel<F>>> = Vec::with_capacity(size);
-        let result_channel: Arc<ResultChannel<T>> = Arc::new(ResultChannel::new());
+        let result_channel: Arc<ResultChannel<Option<T>>> = Arc::new(ResultChannel::new());
         let manager_status: Arc<ManagerStatus> = Arc::new(ManagerStatus::new());
 
         let mut manager: ThreadManagerCore<F, T> = Self {
@@ -83,7 +83,7 @@ where
         let dispatch: DispatchCycle = DispatchCycle::new(size);
         let workers: Vec<ThreadWorker<F, T>> = Vec::with_capacity(size);
         let channels: Vec<Arc<JobChannel<F>>> = Vec::with_capacity(size);
-        let result_channel: Arc<ResultChannel<T>> = Arc::new(ResultChannel::new());
+        let result_channel: Arc<ResultChannel<Option<T>>> = Arc::new(ResultChannel::new());
         let manager_status: Arc<ManagerStatus> = Arc::new(ManagerStatus::new());
 
         let mut manager: ThreadManagerCore<F, T> = Self {
@@ -177,7 +177,7 @@ where
         for idx in 0..size {
             let id: usize = idx + worker_size;
             let job_channel: Arc<JobChannel<F>> = self.get_channel(id);
-            let result_channel: Arc<ResultChannel<T>> = self.result_channel.clone();
+            let result_channel: Arc<ResultChannel<Option<T>>> = self.result_channel.clone();
             let manager_status: Arc<ManagerStatus> = self.manager_status.clone();
             let worker: ThreadWorker<F, T> =
                 ThreadWorker::new(id, job_channel, result_channel, manager_status);

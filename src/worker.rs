@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::panic::catch_unwind;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread;
@@ -31,7 +33,7 @@ where
     pub fn new(
         id: usize,
         job_channel: Arc<JobChannel<F>>,
-        result_channel: Arc<ResultChannel<T>>,
+        result_channel: Arc<ResultChannel<Option<T>>>,
         manager_status: Arc<ManagerStatus>,
     ) -> Self {
         let thread: Cell<Option<thread::JoinHandle<()>>> = Cell::new(None);
@@ -106,7 +108,7 @@ where
     id: usize,
     termination: AtomicBool,
     job_channel: Arc<JobChannel<F>>,
-    result_channel: Arc<ResultChannel<T>>,
+    result_channel: Arc<ResultChannel<Option<T>>>,
     manager_status: Arc<ManagerStatus>,
     worker_status: WorkerStatus,
 }
@@ -119,7 +121,7 @@ where
     pub fn new(
         id: usize,
         job_channel: Arc<JobChannel<F>>,
-        result_channel: Arc<ResultChannel<T>>,
+        result_channel: Arc<ResultChannel<Option<T>>>,
         manager_status: Arc<ManagerStatus>,
     ) -> Arc<Worker<F, T>> {
         let termination: AtomicBool = AtomicBool::new(false);
@@ -217,7 +219,7 @@ where
         self.worker_status.add_received();
         self.set_busy(true);
 
-        let result: T = job();
+        let result: Option<T> = catch_unwind(AssertUnwindSafe(job)).ok();
         self.result_channel.status().set_sent(true);
         self.job_channel.status().set_concluded(true);
 
