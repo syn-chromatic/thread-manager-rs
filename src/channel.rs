@@ -1,3 +1,8 @@
+use std::hint::spin_loop;
+
+use std::time::Duration;
+use std::time::Instant;
+
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -10,6 +15,10 @@ use crossbeam_channel::TryRecvError;
 use crossbeam_utils::CachePadded;
 
 use crate::status::Counter;
+
+/// How long a worker keeps checking for a new job before it goes to sleep.
+/// Waking a sleeping thread takes much longer than running a small job.
+const AWAKE_TIME: Duration = Duration::from_micros(50);
 
 pub enum MessageKind<T> {
     Job(T),
@@ -49,6 +58,21 @@ impl<T> JobChannel<T> {
     }
 
     pub fn recv(&self) -> Result<MessageKind<T>, RecvError> {
+        if let Ok(message) = self.receiver.try_recv() {
+            return Ok(message);
+        }
+
+        let now: Instant = Instant::now();
+        while now.elapsed() < AWAKE_TIME {
+            for _ in 0..16 {
+                spin_loop();
+            }
+            if !self.receiver.is_empty() {
+                if let Ok(message) = self.receiver.try_recv() {
+                    return Ok(message);
+                }
+            }
+        }
         self.receiver.recv()
     }
 
