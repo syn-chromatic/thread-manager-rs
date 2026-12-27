@@ -17,8 +17,8 @@ use thread_manager::ThreadManager;
 type Job = fn(usize) -> u64;
 
 /// Rounds per measurement. The order rotates every round, so with a multiple of
-/// four each library runs first, second, third and last equally often.
-const ROUNDS: usize = 8;
+/// three each library runs first, second and last equally often.
+const ROUNDS: usize = 9;
 
 struct Workload {
     name: &'static str,
@@ -28,7 +28,31 @@ struct Workload {
     job: Job,
 }
 
-const WORKLOADS: [Workload; 10] = [
+const WORKLOADS: [Workload; 18] = [
+    Workload {
+        name: "Add two numbers",
+        jobs: 200_000,
+        batch: 200_000,
+        job: add_numbers,
+    },
+    Workload {
+        name: "Loop 20 times",
+        jobs: 200_000,
+        batch: 200_000,
+        job: short_loop,
+    },
+    Workload {
+        name: "Parse a number",
+        jobs: 200_000,
+        batch: 200_000,
+        job: parse_number,
+    },
+    Workload {
+        name: "Binary search",
+        jobs: 200_000,
+        batch: 200_000,
+        job: binary_search,
+    },
     Workload {
         name: "Hash text",
         jobs: 100_000,
@@ -40,6 +64,30 @@ const WORKLOADS: [Workload; 10] = [
         jobs: 100_000,
         batch: 100_000,
         job: sort_small,
+    },
+    Workload {
+        name: "Build text",
+        jobs: 100_000,
+        batch: 100_000,
+        job: build_text,
+    },
+    Workload {
+        name: "Tiny jobs mixed",
+        jobs: 200_000,
+        batch: 200_000,
+        job: tiny_mixed,
+    },
+    Workload {
+        name: "Tiny jobs, bursts of 32",
+        jobs: 32_000,
+        batch: 32,
+        job: tiny_mixed,
+    },
+    Workload {
+        name: "Loop 2000 times",
+        jobs: 50_000,
+        batch: 50_000,
+        job: medium_loop,
     },
     Workload {
         name: "Count words",
@@ -78,20 +126,20 @@ const WORKLOADS: [Workload; 10] = [
         job: sort_large,
     },
     Workload {
-        name: "All of them mixed",
+        name: "All sizes mixed",
         jobs: 2_000,
         batch: 2_000,
         job: mixed,
     },
     Workload {
-        name: "Mixed, in bursts of 64",
+        name: "All sizes, bursts of 64",
         jobs: 1_600,
         batch: 64,
         job: mixed,
     },
 ];
 
-/// Realistic jobs from under 1us to about 1ms.
+/// Jobs from a single addition up to a few hundred microseconds.
 ///
 /// - Every library keeps the same pool for the whole benchmark
 /// - The order in which they run rotates every round
@@ -104,7 +152,7 @@ fn real_bench() {
     threads.dedup();
 
     println!("Logical cores: {} | Rounds: {}", cores, ROUNDS);
-    println!("Speedup over a single thread, higher is better (us/job in brackets)");
+    println!("Speedup over a single thread, higher is better (ns/job in brackets)");
     println!("The last column is the lead of `new` over `rayon spawn`");
 
     let mut leads: Vec<(usize, f64, f64)> = Vec::new();
@@ -117,27 +165,27 @@ fn real_bench() {
         let single: Duration = median(&mut times);
 
         println!(
-            "\n[{}] single thread: {:.2}us/job",
+            "\n[{}] single thread: {:.0}ns/job",
             workload.name,
-            micros(single, workload.jobs)
+            nanos(single, workload.jobs)
         );
         println!(
-            "{:>7} {:>17} {:>17} {:>17} {:>17} {:>8}",
-            "threads", "wpc 1", "new", "rayon spawn", "rayon par_iter", "lead"
+            "{:>7} {:>17} {:>17} {:>17} {:>8}",
+            "threads", "new", "rayon spawn", "rayon par_iter", "lead"
         );
 
         for count in threads.iter().copied() {
-            let results: [Duration; 4] = compare(workload, count, expected);
+            let results: [Duration; 3] = compare(workload, count, expected);
 
             print!("{:>7}", count);
             for elapsed in results {
                 let speedup: f64 = ratio(single, elapsed);
-                let time: f64 = micros(elapsed, workload.jobs);
-                print!(" {:>17}", format!("{:.2}x ({:.2})", speedup, time));
+                let time: f64 = nanos(elapsed, workload.jobs);
+                print!(" {:>17}", format!("{:.2}x ({:.0})", speedup, time));
             }
 
-            let over_spawn: f64 = ratio(results[2], results[1]);
-            let over_iter: f64 = ratio(results[3], results[1]);
+            let over_spawn: f64 = ratio(results[1], results[0]);
+            let over_iter: f64 = ratio(results[2], results[0]);
             println!(" {:>8}", format!("{:+.0}%", (over_spawn - 1.0) * 100.0));
             leads.push((count, over_spawn, over_iter));
         }
@@ -160,30 +208,28 @@ fn real_bench() {
     }
 }
 
-fn compare(workload: &Workload, count: usize, expected: u64) -> [Duration; 4] {
-    let own_queues: ThreadManager<u64> = ThreadManager::new_asymmetric(count, 1);
-    let shared_queue: ThreadManager<u64> = ThreadManager::new(count);
+fn compare(workload: &Workload, count: usize, expected: u64) -> [Duration; 3] {
+    let manager: ThreadManager<u64> = ThreadManager::new(count);
     let pool: ThreadPool = ThreadPoolBuilder::new()
         .num_threads(count)
         .build()
         .expect("Failed to build Rayon pool");
 
     let run = |library: usize| match library {
-        0 => run_manager(&own_queues, workload),
-        1 => run_manager(&shared_queue, workload),
-        2 => run_rayon_spawn(&pool, workload),
+        0 => run_manager(&manager, workload),
+        1 => run_rayon_spawn(&pool, workload),
         _ => run_rayon_iter(&pool, workload),
     };
 
     // One round each without measuring, so every pool starts warm.
-    for library in 0..4 {
+    for library in 0..3 {
         black_box(run(library));
     }
 
-    let mut times: [Vec<Duration>; 4] = Default::default();
+    let mut times: [Vec<Duration>; 3] = Default::default();
     for round in 0..ROUNDS {
-        for step in 0..4 {
-            let library: usize = (round + step) % 4;
+        for step in 0..3 {
+            let library: usize = (round + step) % 3;
             times[library].push(measure(expected, || run(library)));
         }
     }
@@ -262,8 +308,8 @@ fn median(times: &mut Vec<Duration>) -> Duration {
     times[times.len() / 2]
 }
 
-fn micros(elapsed: Duration, jobs: usize) -> f64 {
-    elapsed.as_secs_f64() * 1_000_000.0 / jobs as f64
+fn nanos(elapsed: Duration, jobs: usize) -> f64 {
+    elapsed.as_secs_f64() * 1_000_000_000.0 / jobs as f64
 }
 
 fn ratio(left: Duration, right: Duration) -> f64 {
@@ -298,6 +344,63 @@ fn mixed(idx: usize) -> u64 {
         5 => multiply_matrices(idx),
         6 => mandelbrot_row(idx % 1_000),
         _ => sort_large(idx),
+    }
+}
+
+fn add_numbers(idx: usize) -> u64 {
+    black_box(idx as u64) + 1
+}
+
+fn spin(rounds: u64, idx: usize) -> u64 {
+    let mut value: u64 = idx as u64;
+    for round in 0..rounds {
+        value = black_box(value.wrapping_mul(31).wrapping_add(round));
+    }
+    value
+}
+
+fn short_loop(idx: usize) -> u64 {
+    spin(20, idx)
+}
+
+fn medium_loop(idx: usize) -> u64 {
+    spin(2_000, idx)
+}
+
+fn parse_number(idx: usize) -> u64 {
+    const NUMBERS: [&str; 4] = ["1234567", "42", "998877665544", "31415926"];
+    let number: &str = black_box(NUMBERS[idx % 4]);
+    number.parse::<u64>().unwrap_or(0)
+}
+
+fn binary_search(idx: usize) -> u64 {
+    static PRIMES: [u64; 16] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53];
+    let target: u64 = black_box(seed(idx) % 60);
+    match PRIMES.binary_search(&target) {
+        Ok(position) => position as u64,
+        Err(position) => 100 + position as u64,
+    }
+}
+
+fn build_text(idx: usize) -> u64 {
+    let mut text: String = String::new();
+    for part in 0..4 {
+        text.push_str("item-");
+        text.push_str(&(idx + part).to_string());
+        text.push(';');
+    }
+    text.to_uppercase().matches("ITEM-1").count() as u64 + text.len() as u64
+}
+
+fn tiny_mixed(idx: usize) -> u64 {
+    match (seed(idx) >> 32) % 7 {
+        0 => add_numbers(idx),
+        1 => short_loop(idx),
+        2 => parse_number(idx),
+        3 => binary_search(idx),
+        4 => hash_text(idx),
+        5 => sort_small(idx),
+        _ => build_text(idx),
     }
 }
 
