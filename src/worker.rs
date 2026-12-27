@@ -217,11 +217,14 @@ where
         self.worker_status.add_received();
         self.set_busy(true);
 
+        let result: T = job();
+        self.result_channel.status().set_sent(true);
+        self.job_channel.status().set_concluded(true);
+
         self.result_channel
-            .send(job())
+            .send(result)
             .expect("Failed to send result");
 
-        self.job_channel.status().set_concluded(true);
         self.set_busy(false);
     }
 }

@@ -123,8 +123,11 @@ impl<T> JobChannel<T> {
     }
 
     pub fn clear(&self) {
-        while let Ok(value) = self.try_recv() {
-            drop(value);
+        while let Ok(message) = self.try_recv() {
+            if let MessageKind::Job(_) = message {
+                self.status.set_sent(false);
+                self.status.set_received(false);
+            }
         }
     }
 }
@@ -166,7 +169,6 @@ impl<T> ResultChannel<T> {
         let result: Result<(), SendError<T>> = self.sender.send(value);
         self.status.set_sending(false);
         if let Ok(_) = result {
-            self.status.set_sent(true);
             return Ok(());
         }
         Err(result.unwrap_err())

@@ -122,11 +122,32 @@ where
             self.create_workers(additional_size);
             self.dispatch.set_size(size);
         } else if size < dispatch_size {
-            self.send_release_workers(size, dispatch_size);
             self.dispatch.set_size(size);
+            self.release_idle();
         } else if size > dispatch_size {
             self.start_workers(dispatch_size, size);
             self.dispatch.set_size(size);
+        }
+    }
+
+    /// Stops the extra threads left over after shrinking, if they have no jobs left.
+    /// Threads that still have jobs are skipped, so this never waits for a job.
+    pub fn release_idle(&self) {
+        let size: usize = self.dispatch.fetch_size();
+
+        for workers in self.workers[size..].chunks(self.wpc) {
+            if !workers[0].job_channel().is_finished() {
+                continue;
+            }
+
+            let active: usize = workers.iter().filter(|w| w.status().is_active()).count();
+            for worker in workers.iter().take(active) {
+                worker.send_release();
+            }
+
+            for worker in workers.iter() {
+                worker.join();
+            }
         }
     }
 }
@@ -416,6 +437,12 @@ where
     /// - `size`: The new size of the worker pool.
     pub fn resize(&mut self, size: usize) {
         self.manager.resize(size)
+    }
+
+    /// Stops the extra threads left over after shrinking, if they have no jobs left.
+    /// Threads that still have jobs are skipped, so this never waits for a job.
+    pub fn release_idle(&self) {
+        self.manager.release_idle()
     }
 
     /// Joins all worker threads, effectively blocking the current thread until all worker threads have completed their execution.
