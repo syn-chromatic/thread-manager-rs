@@ -18,7 +18,7 @@ use crate::order::STORE_ORDER;
 
 pub struct ThreadWorker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
 {
     thread: Cell<Option<thread::JoinHandle<()>>>,
     worker: Arc<Worker<F, T>>,
@@ -26,7 +26,7 @@ where
 
 impl<F, T> ThreadWorker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     pub fn new(
@@ -56,7 +56,7 @@ where
 
 impl<F, T> ThreadWorker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     pub fn status(&self) -> &WorkerStatus {
@@ -80,7 +80,7 @@ where
 
 impl<F, T> ThreadWorker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn create_thread(&self) {
@@ -92,7 +92,7 @@ where
 
 pub struct Worker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
 {
     id: usize,
     termination: AtomicBool,
@@ -103,7 +103,7 @@ where
 
 impl<F, T> Worker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     pub fn new(
@@ -163,7 +163,7 @@ where
 
 impl<F, T> Worker<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn worker(self: &Arc<Self>) {

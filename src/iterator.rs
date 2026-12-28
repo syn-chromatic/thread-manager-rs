@@ -51,7 +51,7 @@ where
 
 pub struct YieldResultIter<'a, F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     workers: &'a Vec<ThreadWorker<F, T>>,
@@ -61,7 +61,7 @@ where
 
 impl<'a, F, T> YieldResultIter<'a, F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     pub fn new(
@@ -89,7 +89,7 @@ where
 
 impl<'a, F, T> YieldResultIter<'a, F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn concluded_jobs(&self) -> usize {
@@ -111,7 +111,7 @@ where
 
 impl<'a, F, T> Iterator for YieldResultIter<'a, F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     type Item = T;

@@ -9,7 +9,7 @@ use crate::iterator::ResultIter;
 use crate::iterator::YieldResultIter;
 use crate::worker::ThreadWorker;
 
-type FnType<T> = Box<dyn Fn() -> T + Send + 'static>;
+type FnType<T> = Box<dyn FnOnce() -> T + Send + 'static>;
 
 /// A thread manager for executing jobs in parallel.
 /// This struct manages a pool of worker threads and distributes jobs among them.
@@ -27,7 +27,7 @@ type FnType<T> = Box<dyn Fn() -> T + Send + 'static>;
 /// - `result_channel`: A channel for collecting the results of the jobs.
 pub struct ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     wpc: usize,
@@ -40,7 +40,7 @@ where
 
 impl<F, T> ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     /// Creates a new instance of `ThreadManagerCore` where all worker threads share one channel.
@@ -157,7 +157,7 @@ where
 
 impl<F, T> ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn resize_shared(&mut self, size: usize) {
@@ -214,7 +214,7 @@ where
 
 impl<F, T> ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     /// Joins all worker threads, effectively blocking the current thread until all worker threads have completed their execution.
@@ -352,7 +352,7 @@ where
 
 impl<F, T> ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn start_workers(&self, st: usize, en: usize) {
@@ -388,7 +388,7 @@ where
 
 impl<F, T> Drop for ThreadManagerCore<F, T>
 where
-    F: Fn() -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     fn drop(&mut self) {
@@ -449,7 +449,7 @@ where
     /// - `function`: The function to be executed by the worker thread.
     pub fn execute<F>(&self, function: F)
     where
-        F: Fn() -> T + Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
     {
         self.manager.execute(Box::new(function))
     }
