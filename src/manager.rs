@@ -461,15 +461,32 @@ where
     /// Runs jobs that can borrow local data, and returns their results.
     /// Blocks until every job is done. Results can arrive in any order.
     ///
-    /// # Note
+    /// ## Note
     /// Results that were not collected before the scope are returned as well.
     /// Jobs that panic are skipped, the same as in `yield_results`.
     ///
-    /// # Arguments
+    /// ## Arguments
     /// - `function`: Receives the `Scope` that is used to execute the jobs.
     ///
-    /// # Returns
+    /// ## Returns
     /// A vector containing the results of the jobs.
+    ///
+    /// ## Example
+    /// ```
+    /// use thread_manager::ThreadManager;
+    ///
+    /// let manager: ThreadManager<i32> = ThreadManager::new(4);
+    /// let numbers: Vec<i32> = (1..=100).collect();
+    ///
+    /// // Each job borrows its own part of `numbers`.
+    /// let sums: Vec<i32> = manager.scope(|manager| {
+    ///     for chunk in numbers.chunks(25) {
+    ///         manager.execute(move || chunk.iter().sum());
+    ///     }
+    /// });
+    ///
+    /// // Every job is done here, and `numbers` can still be used.
+    /// ```
     pub fn scope<'env, F>(&self, function: F) -> Vec<T>
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, T>),
