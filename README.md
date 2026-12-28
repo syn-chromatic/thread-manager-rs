@@ -16,6 +16,8 @@ ___
 
 * **Result Retrieval:** You can retrieve results during execution by either immediately fetching the available results or yielding them as each job completes. This process also allows for the submission of additional jobs while iterating over the results!
 
+* **Scoped Jobs:** Jobs can borrow local data without needing an `Arc`, as the scope waits for all of its jobs to complete before returning their results.
+
 * **Pool Resizing:** Offers the capability to resize the thread manager during execution, to optimize resource allocation according to the current workload.
 
 * **Thread Monitoring:** Keep track of your thread manager with detailed insights, including thread activity, workload distribution, and more.
@@ -81,6 +83,34 @@ fn main() {
         // Beware that it will run indefinitely if there is no condition for execution
         // As it will execute and yield a result in the same loop
     }
+}
+```
+
+
+#### `⤷` Borrowing Local Data
+```rust
+use thread_manager::ThreadManager;
+
+fn main() {
+    // Create ThreadManager with 4 worker threads
+    // ::<T> specifies return type for jobs
+    let thread_manager = ThreadManager::<i32>::new(4);
+    let numbers: Vec<i32> = (1..=100).collect();
+
+    // Jobs inside the scope can borrow local data
+    // The scope blocks until all jobs are executed, and returns their results
+    let sums: Vec<i32> = thread_manager.scope(|scope| {
+        for chunk in numbers.chunks(25) {
+            scope.execute(move || chunk.iter().sum());
+        }
+    });
+
+    // The results can arrive in any order
+    let total: i32 = sums.iter().sum();
+    println!("{}", total);
+
+    // The data was only borrowed, so it can still be used
+    println!("{}", numbers.len());
 }
 ```
 
