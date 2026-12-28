@@ -1,3 +1,6 @@
+use std::panic::catch_unwind;
+use std::panic::resume_unwind;
+use std::panic::AssertUnwindSafe;
 use std::slice::Iter;
 use std::sync::Arc;
 
@@ -7,9 +10,10 @@ use crate::channel::ResultChannel;
 use crate::dispatch::DispatchCycle;
 use crate::iterator::ResultIter;
 use crate::iterator::YieldResultIter;
+use crate::scope::Scope;
 use crate::worker::ThreadWorker;
 
-type FnType<T> = Box<dyn FnOnce() -> T + Send + 'static>;
+pub(crate) type FnType<T> = Box<dyn FnOnce() -> T + Send + 'static>;
 
 /// A thread manager for executing jobs in parallel.
 /// This struct manages a pool of worker threads and distributes jobs among them.
@@ -405,7 +409,7 @@ pub struct ThreadManager<T>
 where
     T: Send + 'static,
 {
-    manager: ThreadManagerCore<FnType<T>, T>,
+    pub(crate) manager: ThreadManagerCore<FnType<T>, T>,
 }
 
 impl<T> ThreadManager<T>
@@ -452,6 +456,34 @@ where
         F: FnOnce() -> T + Send + 'static,
     {
         self.manager.execute(Box::new(function))
+    }
+
+    /// Runs jobs that can borrow local data, and returns their results.
+    /// Blocks until every job is done. Results can arrive in any order.
+    ///
+    /// # Note
+    /// Results that were not collected before the scope are returned as well.
+    /// Jobs that panic are skipped, the same as in `yield_results`.
+    ///
+    /// # Arguments
+    /// - `function`: Receives the `Scope` that is used to execute the jobs.
+    ///
+    /// # Returns
+    /// A vector containing the results of the jobs.
+    pub fn scope<'env, F>(&self, function: F) -> Vec<T>
+    where
+        F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, T>),
+    {
+        let scope: Scope<'_, 'env, T> = Scope::new(self);
+        let outcome = catch_unwind(AssertUnwindSafe(|| function(&scope)));
+
+        // Has to wait even if the function panicked, because jobs may still use its data.
+        let results: Vec<T> = self.yield_results().collect();
+
+        if let Err(panic) = outcome {
+            resume_unwind(panic);
+        }
+        results
     }
 
     /// Resizes the pool of worker threads.

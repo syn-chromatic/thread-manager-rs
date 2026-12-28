@@ -5,6 +5,7 @@ mod iterator;
 mod looper;
 mod manager;
 mod order;
+mod scope;
 mod status;
 mod worker;
 
